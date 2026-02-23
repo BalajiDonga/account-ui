@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   clearAuthCookies,
+  consumeCodeVerifier,
   consumeState,
   exchangeAuthorizationCode,
 } from "@/lib/oauth";
@@ -33,13 +34,19 @@ export async function GET(request: NextRequest) {
   }
 
   const expectedState = await consumeState();
+  const codeVerifier = await consumeCodeVerifier();
   if (!state || !expectedState || state !== expectedState) {
     await clearAuthCookies();
     return buildRedirect(request, "error", "State mismatch. Please try again.");
   }
 
+  if (!codeVerifier) {
+    await clearAuthCookies();
+    return buildRedirect(request, "error", "Missing code verifier. Please try again.");
+  }
+
   try {
-    await exchangeAuthorizationCode(code);
+    await exchangeAuthorizationCode(code, codeVerifier);
     return buildRedirect(request, "success");
   } catch (err) {
     console.error("OAuth callback exchange error", err);

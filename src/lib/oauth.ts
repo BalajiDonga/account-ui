@@ -5,6 +5,7 @@ const REFRESH_TOKEN_COOKIE = "oauth_refresh_token";
 const EXPIRES_AT_COOKIE = "oauth_access_token_expires_at";
 const STATE_COOKIE = "oauth_state";
 const SCOPES_COOKIE = "oauth_scopes";
+const CODE_VERIFIER_COOKIE = "oauth_code_verifier";
 type CookieStore = Awaited<ReturnType<typeof cookies>>;
 
 const isProduction = process.env.NODE_ENV === "production";
@@ -15,7 +16,7 @@ export type OAuthConfig = {
   authorizationUrl: string;
   tokenUrl: string;
   clientId: string;
-  clientSecret: string;
+  clientSecret?: string;
   redirectUri: string;
   scopes: string[];
 };
@@ -43,7 +44,7 @@ export function getOAuthConfig(): OAuthConfig {
   );
   const tokenUrl = readEnv("OAUTH_TOKEN_URL", "http://localhost:8082/oauth2/token");
   const clientId = readEnv("OAUTH_CLIENT_ID", "payments-client");
-  const clientSecret = readEnv("OAUTH_CLIENT_SECRET", "payments-secret");
+  const clientSecret = readEnv("OAUTH_CLIENT_SECRET");
   const redirectUri = readEnv("OAUTH_REDIRECT_URI", DEFAULT_REDIRECT_URI);
   const scopes = readEnv(
     "OAUTH_SCOPES",
@@ -52,7 +53,7 @@ export function getOAuthConfig(): OAuthConfig {
     ?.split(/\s+/)
     .filter(Boolean);
 
-  if (!authorizationUrl || !tokenUrl || !clientId || !clientSecret || !redirectUri) {
+  if (!authorizationUrl || !tokenUrl || !clientId || !redirectUri) {
     throw new Error("Missing OAuth configuration. Check environment variables.");
   }
 
@@ -111,12 +112,21 @@ function encodeBasicAuth(clientId: string, clientSecret: string) {
 
 async function requestToken(body: URLSearchParams) {
   const config = getOAuthConfig();
+  if (!config.clientSecret) {
+    body.set("client_id", config.clientId);
+  }
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/x-www-form-urlencoded",
+  };
+
+  if (config.clientSecret) {
+    headers.Authorization = `Basic ${encodeBasicAuth(config.clientId, config.clientSecret)}`;
+  }
+
   const response = await fetch(config.tokenUrl, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      Authorization: `Basic ${encodeBasicAuth(config.clientId, config.clientSecret)}`,
-    },
+    headers,
     body,
     cache: "no-store",
   });
@@ -131,7 +141,10 @@ async function requestToken(body: URLSearchParams) {
   return tokens;
 }
 
-export function buildAuthorizationUrl(state: string) {
+export function buildAuthorizationUrl(
+  state: string,
+  pkce?: { codeChallenge: string; codeChallengeMethod?: string }
+) {
   const config = getOAuthConfig();
   const params = new URLSearchParams({
     response_type: "code",
@@ -141,16 +154,23 @@ export function buildAuthorizationUrl(state: string) {
     state,
   });
 
+  if (pkce) {
+    params.set("code_challenge", pkce.codeChallenge);
+    params.set("code_challenge_method", pkce.codeChallengeMethod ?? "S256");
+  }
+
   return `${config.authorizationUrl}?${params.toString()}`;
 }
 
-export async function exchangeAuthorizationCode(code: string) {
+export async function exchangeAuthorizationCode(code: string, codeVerifier: string) {
   const config = getOAuthConfig();
   const params = new URLSearchParams({
     grant_type: "authorization_code",
     code,
     redirect_uri: config.redirectUri,
   });
+
+  params.set("code_verifier", codeVerifier);
 
   await requestToken(params);
 }
@@ -202,6 +222,7 @@ export async function clearAuthCookies() {
   store.delete(REFRESH_TOKEN_COOKIE);
   store.delete(EXPIRES_AT_COOKIE);
   store.delete(SCOPES_COOKIE);
+  store.delete(CODE_VERIFIER_COOKIE);
 }
 
 export async function persistState(state: string) {
@@ -216,6 +237,20 @@ export async function consumeState(): Promise<string | undefined> {
     store.delete(STATE_COOKIE);
   }
   return state;
+}
+
+export async function persistCodeVerifier(verifier: string) {
+  const store = await cookies();
+  store.set(CODE_VERIFIER_COOKIE, verifier, cookieOptions(5 * 60));
+}
+
+export async function consumeCodeVerifier(): Promise<string | undefined> {
+  const store = await cookies();
+  const verifier = store.get(CODE_VERIFIER_COOKIE)?.value;
+  if (verifier) {
+    store.delete(CODE_VERIFIER_COOKIE);
+  }
+  return verifier;
 }
 
 async function getStoredScopes(store?: CookieStore) {
